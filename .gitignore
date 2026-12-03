@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env
+data/images/*
+data/annotations.json
+outputs/*
+!data/images/.gitkeep
+!outputs/.gitkeep
+*.log
