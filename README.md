@@ -6,7 +6,7 @@ This repository contains an end-to-end prototype for image collection, zero-shot
 
 ### Browser Automation
 
-`collect_and_annotate.py` uses Playwright to visit one or more image gallery pages. It downloads distinct visible image URLs until it reaches the requested limit or exhausts the supplied pages.
+`collect_and_annotate.py` uses Playwright to visit Wikimedia Commons galleries and collect file-page links. It resolves those links to Commons image previews and records per-file source, author, and license metadata in `data/provenance.json`.
 
 ### Auto-Labeling Pipeline
 
@@ -14,7 +14,7 @@ The script uses the open-source `google/owlvit-base-patch32` zero-shot object de
 
 ### Dataset Structuring
 
-Annotations are written to `data/annotations.json` in COCO-style JSON with `images`, `annotations`, and `categories`. The validator checks image/category references, unique IDs, file presence, dimensions, and bounding-box bounds. This run produced **150 image records and 41 boxes**. The remaining images had no box above the selected model threshold.
+Images shorter than 640 pixels on their longest edge are rejected by default. Annotations are written in COCO-style JSON with `images`, `annotations`, and `categories`; the image records include source/license attribution when Commons provides it. The validator checks references, unique IDs, file presence, dimensions, license IDs, and bounding-box bounds. The original run produced 150 low-resolution images and 41 annotations. A refreshed run produced 127 high-resolution images and 190 annotations.
 
 ### Preprocessing
 
@@ -42,7 +42,7 @@ TensorBoard records training and validation loss, accuracy, and learning rate. A
 
 ### Auditor Context & Ingestion
 
-`llm_auditor.py` reads the COCO annotations and, when present, `outputs/metrics.json`. Each annotation and metric record becomes a retrieval document. A local TF-IDF sparse vector index supports retrieval; this is a lightweight local index rather than a persistent semantic vector database.
+`llm_auditor.py` reads the COCO annotations and, when present, `outputs/metrics.json`. Each image record (including empty detections), a category-distribution summary, and metric record becomes a retrieval document. A local TF-IDF sparse vector index is saved to `outputs/auditor_index.joblib` and reused when its documents match the current inputs; this is a lightweight lexical index rather than a dense semantic vector database. Query expansion and a relevance check keep box questions focused on annotated images and class questions grounded in the category summary.
 
 ### Complex RAG Query Interface
 
@@ -50,7 +50,7 @@ The command-line interface accepts natural-language questions. Retrieved annotat
 
 ### Tool Calling / Function Calling
 
-The custom Python `dataset_statistics` tool computes image and box counts, category distribution, class imbalance, normalized box areas, and suspiciously small boxes. The optional OpenAI Chat Completions integration exposes this tool to the model and returns its result before the model answers. The API-backed tool-call path is implemented but has **not** been run for this submission; the recorded demo below is the offline Python-tool run, not proof of model-initiated calls.
+The custom Python `dataset_statistics` tool computes image and box counts, category distribution, class imbalance, normalized box areas, and suspiciously small boxes. The Gemini API integration exposes this Python function to the model, executes the returned function call locally, and sends the result back for its final answer. A live two-scenario Gemini tool-call run is recorded below. The offline demo runs local retrieval and statistics without making API calls.
 
 ## Setup Guide
 
@@ -71,26 +71,32 @@ For GPU training, install the PyTorch build appropriate for the machine, then ke
 Supply gallery pages whose terms allow reuse. This command collects from the four Wikimedia Commons categories used for the recorded run:
 
 ```powershell
-python collect_and_annotate.py --url "https://commons.wikimedia.org/wiki/Category:Industrial_robots" "https://commons.wikimedia.org/wiki/Category:Robot_arms" "https://commons.wikimedia.org/wiki/Category:Robotic_arms" "https://commons.wikimedia.org/wiki/Category:Welding_robots" --limit 150 --labels "industrial robotic arm" "robotic arm"
+python collect_and_annotate.py --url "https://commons.wikimedia.org/wiki/Category:Industrial_robots" "https://commons.wikimedia.org/wiki/Category:Robot_arms" "https://commons.wikimedia.org/wiki/Category:Robotic_arms" "https://commons.wikimedia.org/wiki/Category:Welding_robots" --limit 150 --min-dimension 640 --images outputs/highres_images --annotations outputs/highres_data --labels "industrial robotic arm" "robotic arm"
 ```
 
-Train the model and launch TensorBoard:
+The observed refresh downloaded 127 qualifying images and generated 190 annotations.
+
+Train the model on the high-resolution run and launch TensorBoard:
 
 ```powershell
-python train.py --annotations data/annotations.json --images data/images --epochs 3
-tensorboard --logdir outputs/tensorboard
+python train.py --annotations outputs/highres_data/annotations.json --images outputs/highres_images --epochs 3 --output outputs/highres_training
+tensorboard --logdir outputs/highres_training/tensorboard
 ```
 
 Run the two local auditor scenarios:
 
 ```powershell
-python llm_auditor.py --annotations data/annotations.json --metrics outputs/metrics.json --demo
+python llm_auditor.py --annotations outputs/highres_data/annotations.json --metrics outputs/highres_training/metrics.json --index outputs/highres_training/auditor_index.joblib --demo
 ```
 
-To run the model-backed tool-call demo, first set `OPENAI_API_KEY` in the environment, then run:
+To run the Gemini model-backed tool-call demo, create a file named `.env` in the repository root and add your key on one line. The repository's `.gitignore` excludes `.env`; the script reads it automatically, and its value takes precedence over a terminal environment variable.
 
+```text
+GEMINI_API_KEY=paste-your-key-here
+```
+
+Then run:
 ```powershell
-$env:OPENAI_API_KEY = "your-key"
 python llm_auditor.py --annotations data/annotations.json --metrics outputs/metrics.json --demo --llm
 ```
 
@@ -105,26 +111,44 @@ python llm_auditor.py --annotations data/annotations.json --metrics outputs/metr
 
 ## Sample Outputs
 
-Observed run on 2026-12-03. The source pages were the four Wikimedia Commons categories listed above. The collector saved 150 image records. At least one collected file was only 120 × 159 pixels; therefore, this run does **not** establish that all images meet the assignment's high-resolution requirement. Review source rights and image dimensions before redistribution.
+The original 2026-12-03 run produced 150 low-resolution images. A high-resolution refresh on 2026-12-05 produced 127 images, all at least 640 pixels on the longest edge, with source pages and 11 license records. This is an improvement, but it does **not** meet the assignment's requirement for at least 150 high-resolution images. The training and auditor results below use this 127-image high-resolution subset.
 
 ### Training Run
 
-Device: CPU. Seed: 42. Custom focal loss. Three epochs. The best validation loss was **0.1933** at epoch 1; validation accuracy was **0.333**.
+Device: CPU. Seed: 42. Custom focal loss. Three epochs on 190 pseudo-labeled crops from the high-resolution subset. The best validation loss was **0.1744** at epoch 1; validation accuracy was **0.578**.
 
 ```text
-epoch 1: train_loss=0.2388, val_loss=0.1933, val_accuracy=0.333
-epoch 2: train_loss=0.4424, val_loss=0.2411, val_accuracy=0.333
-epoch 3: train_loss=0.3223, val_loss=0.2280, val_accuracy=0.333
+epoch 1: train_loss=0.2620, val_loss=0.1744, val_accuracy=0.578
+epoch 2: train_loss=0.2025, val_loss=0.1854, val_accuracy=0.578
+epoch 3: train_loss=0.1980, val_loss=0.1998, val_accuracy=0.578
 ```
 
 ### Auditor Run
 
 ```text
-images: 150
-annotations: 41
-category counts: industrial robotic arm=27, robotic arm=14
-imbalance ratio: 1.93:1
-suspicious small boxes (<0.1% of image area): 0
+images: 127
+annotations: 190
+category counts: industrial robotic arm=114, robotic arm=76
+imbalance ratio: 1.50:1
+mean bounding-box area: 44.83% of image area
+suspicious small annotation entries (<0.1% of image area): 0
+annotation entries below 20% of image area: 48
 ```
 
-These are observed baseline results on pseudo-labels, not a claim of strong model performance. The offline auditor scenarios ran successfully. The API-backed LLM function-call demo remains unverified until run with a valid API key; do not describe the offline output as an LLM tool-call trace.
+These are observed baseline results on pseudo-labels, not a claim of strong model performance. The offline auditor scenarios ran successfully. The live Gemini function-call results are documented below and should be described separately from the offline Python-only run.
+
+### Gemini Function-Calling Demo
+
+Live Gemini API run observed on 2026-12-05 against the original 150-image low-resolution COCO file. Both scenarios produced model-initiated `dataset_statistics` calls, which ran locally against that JSON:
+
+```text
+Scenario 1 — small boxes
+Tool arguments: analysis=small_boxes, min_area_fraction=0.2
+Result: image_0104.jpg, industrial robotic arm, area fraction=0.151042
+
+Scenario 2 — class distribution
+Tool arguments: analysis=class_distribution
+Result: industrial robotic arm=27, robotic arm=14, imbalance ratio=1.9286
+```
+
+The observed first call selected a 20% area cutoff, and the tool returned the matching box. The current demo prompt explicitly asks for boxes below 20% of image area so the cutoff is visible and repeatable.

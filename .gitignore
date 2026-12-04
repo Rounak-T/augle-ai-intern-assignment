@@ -4,6 +4,7 @@ __pycache__/
 .env
 data/images/*
 data/annotations.json
+data/provenance.json
 outputs/*
 !data/images/.gitkeep
 !outputs/.gitkeep

@@ -1,4 +1,4 @@
-# Python 3.11; install PyTorch for the compute platform from pytorch.org if needed.
+# Python 3.12; install a PyTorch build matching the compute platform if needed.
 numpy==1.26.4
 opencv-python==4.10.0.84
 Pillow==11.0.0
@@ -8,4 +8,4 @@ transformers==4.46.3
 torch==2.5.1
 tensorboard==2.18.0
 scikit-learn==1.5.2
-openai==1.55.3
+joblib==1.4.2
