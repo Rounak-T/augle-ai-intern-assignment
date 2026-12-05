@@ -66,6 +66,16 @@ python -m playwright install chromium
 
 For GPU training, install the PyTorch build appropriate for the machine, then keep the remaining dependencies at the pinned versions in `requirements.txt`.
 
+## Terminal Demo
+
+Launch the interactive menu from the repository root:
+
+```powershell
+python demo.py
+```
+
+Options 1–3 show the local dataset, training results, and an offline retrieval/Python-tool walkthrough. Option 4 runs the two live Gemini function-calling scenarios and uses API quota. It reads `GEMINI_API_KEY` from the root `.env` file each time it starts. If a key runs out of quota, replace the value in `.env`, save the file, then choose option 4 again. `.env` is excluded from Git; never commit it or share its contents.
+
 ## Run the Pipeline
 
 Supply gallery pages whose terms allow reuse. This command collects from the four Wikimedia Commons categories used for the recorded run:
