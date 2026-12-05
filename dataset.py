@@ -52,7 +52,7 @@ class CocoObjectDataset(Dataset):
         path = self.image_dir / meta["file_name"]
         if not path.exists():
             raise FileNotFoundError(path)
-        # Pillow covers GIF and palette images that OpenCV may not decode.
+       
         with Image.open(path) as source:
             rgb = np.asarray(source.convert("RGB"))
         image = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
