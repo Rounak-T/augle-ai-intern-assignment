@@ -10,9 +10,8 @@ from torch import nn
 from torch.nn import functional as F
 from torch.utils.data import DataLoader, Subset
 from torch.utils.tensorboard import SummaryWriter
-from sklearn.model_selection import GroupShuffleSplit
 
-from dataset import CocoObjectDataset
+from dataset import CocoObjectDataset, grouped_image_split
 
 
 class ConvBlock(nn.Module):
@@ -64,12 +63,10 @@ def main() -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     full = CocoObjectDataset(args.annotations, args.images, augment=False)
     train_full = CocoObjectDataset(args.annotations, args.images, augment=True)
-    groups = [sample["image_id"] for sample in full.samples]
-    split = GroupShuffleSplit(n_splits=1, test_size=0.2, random_state=args.seed)
-    train_indices, val_indices = next(split.split(range(len(full)), groups=groups))
-    train_set = Subset(train_full, train_indices.tolist())
-    val_set = Subset(full, val_indices.tolist())
-    sample_indices = train_indices[:8].tolist()
+    train_indices, val_indices, _ = grouped_image_split(full, args.seed)
+    train_set = Subset(train_full, train_indices)
+    val_set = Subset(full, val_indices)
+    sample_indices = train_indices[:8]
     train_loader = DataLoader(train_set, batch_size=args.batch_size, shuffle=True, num_workers=0)
     val_loader = DataLoader(val_set, batch_size=args.batch_size, shuffle=False, num_workers=0)
     model = SmallResidualCNN(len(full.class_ids)).to(device)

@@ -9,3 +9,4 @@ outputs/*
 !data/images/.gitkeep
 !outputs/.gitkeep
 *.log
+.agents/

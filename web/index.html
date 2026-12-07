@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#202d36">
+  <title>Augle · Workcell Intelligence</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <link rel="stylesheet" href="/static/components.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <a class="brand" href="/" aria-label="Augle workcell home">
+        <span class="brand-mark"><i></i><i></i><i></i></span>
+        <span><b>augle</b><small>WORKCELL INTELLIGENCE</small></span>
+      </a>
+      <div class="cell-card">
+        <div class="cell-card-top"><span class="live-dot"></span><span>WORKCELL STATUS</span><span class="chip">DEMO</span></div>
+        <strong>Vision station <span>01</span></strong>
+        <small>Robot component classification</small>
+        <div class="cell-status-line"><span></span><b>Inspection workflow ready</b></div>
+      </div>
+      <div class="rail-heading"><span>IMAGE LIBRARY</span><span id="image-count" class="mono">—</span></div>
+      <div id="image-list" class="image-list" aria-label="Dataset image library"></div>
+      <button id="load-more" class="quiet-button">Load more images <span>↓</span></button>
+      <div class="sidebar-bottom">
+        <div class="system-note"><span class="tiny-pulse"></span><div><b>Local prototype</b><small>No PLC or robot actuation</small></div></div>
+        <div class="rail-foot"><span>VISION WORKCELL</span><span>v1.0</span></div>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <header class="topbar">
+        <div class="crumb"><span>OPERATIONS</span><b>/</b><strong>Vision workspace</strong></div>
+        <div class="top-actions"><span class="clock-label" id="clock">--:--:--</span><span class="secure-pill">LOCAL DEMO</span><button class="avatar" title="Local operator">RT</button></div>
+      </header>
+
+      <section class="page-intro">
+        <div><div class="eyebrow">VISION WORKCELL <span class="eyebrow-divider">/</span> HUMAN REVIEW</div><h1>Vision inspection</h1><p>Review model classifications, verify image evidence, and manage candidate updates.</p></div>
+        <div class="model-badge"><span class="model-health" id="model-health">●</span><div><small>ACTIVE MODEL</small><strong id="model-version">Loading…</strong></div></div>
+      </section>
+
+      <section class="metrics-row" aria-label="Workcell summary">
+        <article class="metric-card"><div class="metric-top"><span>DATASET IMAGES</span><span class="metric-icon">01</span></div><strong id="metric-images">—</strong><small>COCO source set</small></article>
+        <article class="metric-card"><div class="metric-top"><span>INSPECTIONS</span><span class="metric-icon">02</span></div><strong id="metric-runs">—</strong><small>Recorded inspection runs</small></article>
+        <article class="metric-card"><div class="metric-top"><span>REVIEW QUEUE</span><span class="metric-icon amber-icon">03</span></div><strong id="metric-review">—</strong><small>Low-confidence results</small></article>
+        <article class="metric-card feedback-metric"><div class="metric-top"><span>TRAINING FEEDBACK</span><span class="metric-icon">04</span></div><strong id="metric-feedback">0 <small>/ 12</small></strong><small id="feedback-subtitle">Reviewed training crops</small><div class="progress-track"><span id="feedback-progress"></span></div></article>
+      </section>
+
+      <div class="workspace-grid">
+        <section class="inspection-panel panel">
+          <div class="panel-heading"><div><div class="eyebrow small-eyebrow">01 / IMAGE EVIDENCE</div><h2>Inspection canvas</h2></div><div class="panel-tools"><span class="source-tag" id="source-tag">CHOOSE A SAMPLE</span><label class="upload-button" for="file-input">＋ Upload image</label><input id="file-input" type="file" accept="image/*" hidden></div></div>
+          <div class="canvas-toolbar"><span id="canvas-instruction">Choose a dataset image or upload one, then mark the object crop.</span><button id="clear-box" class="micro-button" disabled>Clear box</button></div>
+          <div id="image-stage" class="image-stage"><div id="stage-empty" class="stage-empty"><div class="empty-aperture"><span></span><span></span><span></span></div><b>Choose an image to begin</b><small>Pick a sample on the left, or upload an image and draw around one object.</small></div><img id="inspect-image" alt="Selected inspection image" hidden draggable="false"><svg id="box-layer" aria-label="Inspection bounding box" hidden></svg><div id="stage-coordinates" class="coordinates">NO REGION SELECTED</div></div>
+          <div class="inspection-actions"><div class="selection-meta"><span class="selection-mark"></span><span id="selection-label">No crop selected</span></div><button id="run-inspection" class="primary-button" disabled><span class="button-sweep"></span><span>Run inspection</span><b>↗</b></button></div>
+          <div id="result-panel" class="result-panel" hidden>
+            <div class="result-summary"><div class="result-symbol" id="result-symbol">◎</div><div class="result-copy"><div class="result-kicker" id="result-kicker">MODEL OUTPUT</div><h3 id="result-label">—</h3><div id="result-confidence" class="confidence-line">Confidence —</div></div><div id="result-status" class="result-status">—</div></div>
+            <div class="confidence-track"><span id="confidence-fill"></span></div>
+            <div class="result-meta"><span>MODEL <b id="result-model">—</b></span><span>RUN <b id="result-run">—</b></span></div>
+            <div id="result-evidence" class="evidence-strip"></div>
+            <div class="review-box"><div class="review-title"><span class="review-icon">↳</span><div><b>Operator feedback</b><small>Confirm the label after checking the crop.</small></div></div><div class="review-controls"><select id="correction-category" aria-label="Correct category"><option value="">Choose verified category</option></select><input id="reviewer-name" maxlength="64" value="Operator" aria-label="Reviewer name"><button id="save-feedback" class="secondary-button" disabled>Save correction</button></div><textarea id="review-note" rows="1" maxlength="500" placeholder="Optional note: lighting, obstruction, ambiguous crop…"></textarea><div id="feedback-message" class="feedback-message" role="status"></div></div>
+          </div>
+        </section>
+
+        <aside class="right-column">
+          <section class="flow-panel panel"><div class="panel-heading compact"><div><div class="eyebrow small-eyebrow">02 / WORKFLOW</div><h2>Review pathway</h2></div><span class="flow-live">4 STAGES</span></div>
+            <div class="flow-steps"><div class="flow-step active"><span class="flow-node">01</span><div><b>Image evidence</b><small>Upload or select a COCO sample</small></div><span class="step-check">✓</span></div><div class="flow-connector"><i></i></div><div class="flow-step" id="step-predict"><span class="flow-node">02</span><div><b>Model prediction</b><small>Crop classification + confidence</small></div><span class="step-check">✓</span></div><div class="flow-connector"><i></i></div><div class="flow-step" id="step-review"><span class="flow-node">03</span><div><b>Operator verification</b><small>Correct label when needed</small></div><span class="step-check">✓</span></div><div class="flow-connector"><i></i></div><div class="flow-step" id="step-update"><span class="flow-node">04</span><div><b>Candidate update</b><small>Holdout checks before activation</small></div><span class="step-check">✓</span></div></div>
+            <div class="promotion-card"><div class="promotion-orb"><span></span></div><div><b id="training-title">Champion protected</b><small id="training-message">Reviewed feedback is staged until update gates are met.</small></div></div>
+          </section>
+          <section class="activity-panel panel"><div class="panel-heading compact"><div><div class="eyebrow small-eyebrow">03 / TRACEABILITY</div><h2>Recent inspections</h2></div><button id="refresh-history" class="icon-button" title="Refresh history">↻</button></div><div id="history-list" class="history-list"><div class="quiet-state">No inspection runs yet.</div></div></section>
+        </aside>
+      </div>
+
+      <section class="assistant-panel panel"><div class="assistant-head"><div class="assistant-brand"><span class="assistant-glyph">AI</span><div><div class="eyebrow small-eyebrow">04 / KNOWLEDGE</div><h2>Operations assistant</h2><small>Search procedures, dataset evidence, and inspection history.</small></div></div><label class="llm-toggle"><input id="use-gemini" type="checkbox"><span class="toggle-track"></span><span>Gemini synthesis <i>optional</i></span></label></div>
+        <div class="assistant-query"><span class="query-glyph">⌕</span><input id="assistant-question" type="text" maxlength="1000" placeholder="Ask about an inspection, review trend, annotation, or procedure…"><button id="ask-assistant" class="ask-button">Ask <span>↗</span></button></div>
+        <div class="prompt-chips"><button data-question="What should an operator check before reviewing a crop?">Review procedure</button><button data-question="How many inspections are in the history and how many need review?">Inspection summary</button><button data-question="Explain inspection #1">Explain a run</button><button data-question="Summarize the COCO categories and bounding boxes">Dataset snapshot</button></div>
+        <div id="assistant-answer" class="assistant-answer" hidden><div class="answer-label"><span>GROUNDED RESPONSE</span><span id="answer-mode">LOCAL</span></div><p id="answer-text"></p><div id="tool-results" class="tool-results"></div><div id="citations" class="citations"></div></div>
+      </section>
+      <footer class="page-footer"><span>Prototype for evaluation · Public and operator-supplied images only</span><span>Human verification required · No PLC or robot actuation</span></footer>
+    </main>
+  </div>
+  <div id="toast" class="toast" role="status"></div>
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

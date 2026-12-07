@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import math
 import random
+from collections import defaultdict
 from pathlib import Path
 
 import cv2
@@ -11,14 +13,87 @@ from PIL import Image
 from torch.utils.data import Dataset
 
 
+def grouped_image_split(dataset: "CocoObjectDataset", seed: int,
+                        validation_fraction: float = 0.2) -> tuple[list[int], list[int], set[int]]:
+    """Split by image while retaining validation examples for rare classes when possible."""
+    groups: dict[int, set[int]] = defaultdict(set)
+    for sample in dataset.samples:
+        groups[int(sample["image_id"])].add(int(sample["category_id"]))
+    image_ids = sorted(groups)
+    if len(image_ids) < 2:
+        raise ValueError("At least two annotated images are required for a grouped split")
+    rng = random.Random(seed)
+    tie_order = image_ids.copy()
+    rng.shuffle(tie_order)
+    tie_rank = {image_id: index for index, image_id in enumerate(tie_order)}
+    category_images: dict[int, set[int]] = defaultdict(set)
+    for image_id, category_ids in groups.items():
+        for category_id in category_ids:
+            category_images[category_id].add(image_id)
+
+    remaining = {category_id: len(ids) for category_id, ids in category_images.items()}
+    desired = {
+        category_id: min(2, len(ids) - 1) if len(ids) >= 2 else 0
+        for category_id, ids in category_images.items()
+    }
+    selected: set[int] = set()
+    selected_by_class = {category_id: 0 for category_id in category_images}
+    while any(selected_by_class[key] < desired[key] for key in desired):
+        candidates = []
+        for image_id in image_ids:
+            if image_id in selected:
+                continue
+            class_ids = groups[image_id]
+            # Keep at least one training image for every represented category.
+            if any(remaining[category_id] <= 1 for category_id in class_ids):
+                continue
+            score = sum(
+                1.0 / len(category_images[category_id])
+                for category_id in class_ids
+                if selected_by_class[category_id] < desired[category_id]
+            )
+            if score > 0:
+                candidates.append((score, -tie_rank[image_id], image_id))
+        if not candidates:
+            break
+        image_id = max(candidates)[2]
+        selected.add(image_id)
+        for category_id in groups[image_id]:
+            remaining[category_id] -= 1
+            selected_by_class[category_id] += 1
+
+    target = max(1, math.ceil(len(image_ids) * validation_fraction))
+    for image_id in tie_order:
+        if len(selected) >= target:
+            break
+        if image_id in selected:
+            continue
+        if any(remaining[category_id] <= 1 for category_id in groups[image_id]):
+            continue
+        selected.add(image_id)
+        for category_id in groups[image_id]:
+            remaining[category_id] -= 1
+
+    validation_indices = [i for i, sample in enumerate(dataset.samples)
+                          if int(sample["image_id"]) in selected]
+    train_indices = [i for i, sample in enumerate(dataset.samples)
+                     if int(sample["image_id"]) not in selected]
+    if not train_indices or not validation_indices:
+        raise ValueError("Grouped split must contain both training and validation samples")
+    return train_indices, validation_indices, selected
+
+
 class CocoObjectDataset(Dataset):
 
     def __init__(self, annotation_file: str | Path, image_dir: str | Path,
-                 image_size: int = 128, augment: bool = False) -> None:
+                 image_size: int = 128, augment: bool = False,
+                 coco_data: dict | None = None) -> None:
         self.image_dir = Path(image_dir)
         self.image_size = image_size
         self.augment = augment
-        coco = json.loads(Path(annotation_file).read_text(encoding="utf-8"))
+        coco = coco_data if coco_data is not None else json.loads(
+            Path(annotation_file).read_text(encoding="utf-8")
+        )
         self.images = {item["id"]: item for item in coco["images"]}
         self.categories = {item["id"]: item["name"] for item in coco["categories"]}
         self.class_ids = {category_id: i for i, category_id in enumerate(sorted(self.categories))}

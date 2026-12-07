@@ -13,8 +13,8 @@ from llm_auditor import build_vector_store, dataset_statistics, load_documents, 
 
 ROOT = Path(__file__).resolve().parent
 ANNOTATIONS = ROOT / "outputs" / "highres_data" / "annotations.json"
-METRICS = ROOT / "outputs" / "highres_training" / "metrics.json"
-INDEX = ROOT / "outputs" / "highres_training" / "auditor_index.joblib"
+METRICS = ROOT / "outputs" / "highres_training_guarded" / "metrics.json"
+INDEX = ROOT / "outputs" / "highres_training_guarded" / "auditor_index.joblib"
 
 
 def read_coco() -> dict[str, Any]:
@@ -61,7 +61,7 @@ def show_training_summary() -> None:
         print("Training metrics file is empty.")
         return
     best = min(metrics, key=lambda item: item["val_loss"])
-    checkpoint = ROOT / "outputs" / "highres_training" / "best_model.pt"
+    checkpoint = ROOT / "outputs" / "highres_training_guarded" / "best_model.pt"
     print("\nPYTORCH TRAINING")
     print(f"Epochs recorded: {len(metrics)}")
     print(f"Best validation loss: {best['val_loss']:.4f} (epoch {best['epoch']})")
@@ -120,12 +120,32 @@ def run_live_gemini() -> None:
         print("Gemini run ended with an error.")
 
 
+def run_operator_feedback() -> None:
+    command = [
+        sys.executable,
+        str(ROOT / "feedback_learning.py"),
+        "review",
+    ]
+    subprocess.run(command, cwd=ROOT, check=False)
+
+
+def show_model_feedback_status() -> None:
+    command = [
+        sys.executable,
+        str(ROOT / "feedback_learning.py"),
+        "status",
+    ]
+    subprocess.run(command, cwd=ROOT, check=False)
+
+
 def main() -> None:
     print("Demo")
     print("1. Dataset summary")
     print("2. Training results")
     print("3. Dataset Audit with AI Tool Calling (Offline)")
     print("4. Dataset Audit with AI Tool Calling)")
+    print("5. Review model predictions and collect operator feedback")
+    print("6. Model feedback and champion status")
     print("Q. Quit")
     while True:
         choice = input("\nChoose an option: ").strip().lower()
@@ -138,11 +158,15 @@ def main() -> None:
                 show_offline_audit()
             elif choice == "4":
                 run_live_gemini()
+            elif choice == "5":
+                run_operator_feedback()
+            elif choice == "6":
+                show_model_feedback_status()
             elif choice in {"q", "quit", "exit"}:
                 print("Demo ended.")
                 return
             else:
-                print("Choose 1, 2, 3, 4, or Q.")
+                print("Choose 1, 2, 3, 4, 5, 6, or Q.")
         except (FileNotFoundError, json.JSONDecodeError, KeyError, ValueError) as exc:
             print(f"Could not load demo data: {exc}")
 

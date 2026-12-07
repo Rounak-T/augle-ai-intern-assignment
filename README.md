@@ -14,7 +14,7 @@ The script uses the open-source `google/owlvit-base-patch32` zero-shot object de
 
 ### Dataset Structuring
 
-Images shorter than 640 pixels on their longest edge are rejected by default. Annotations are written in COCO-style JSON with `images`, `annotations`, and `categories`; the image records include source/license attribution when Commons provides it. The validator checks references, unique IDs, file presence, dimensions, license IDs, and bounding-box bounds. The original run produced 150 low-resolution images and 41 annotations. A refreshed run produced 127 high-resolution images and 190 annotations.
+Images shorter than 640 pixels on their longest edge are rejected by default. Annotations are written in COCO-style JSON with `images`, `annotations`, and `categories`; the image records include source/license attribution when Commons provides it. The validator checks references, unique IDs, file presence, dimensions, license IDs, and bounding-box bounds. The combined high-resolution run has 160 images and 226 model-proposed boxes across three labels. The `robot gripper` category uses alternate OWL-ViT phrases mapped to one canonical COCO label; overlapping boxes are suppressed.
 
 ### Preprocessing
 
@@ -34,6 +34,12 @@ Images shorter than 640 pixels on their longest edge are rejected by default. An
 
 `train.py` implements the training and validation loop directly. It uses the custom focal loss, AdamW, gradient clipping, `ReduceLROnPlateau`, early stopping, CPU/CUDA selection, and a reproducible seed. Samples from the same source image stay together in either the training or validation split.
 
+### Operator Feedback and Guarded Model Updates
+
+`feedback_learning.py` and `api.py` add a human-in-the-loop update cycle for the crop classifier. The browser queues training and validation crops from lowest confidence first and records each operator correction with the source annotation/image, image SHA-256, reviewer, confidence, and model version. The image-level holdout is frozen in the model registry; its independently reviewed labels are evaluation-only and never enter training.
+
+Once there are at least 12 new training corrections across 8 training images, plus 12 human-verified holdout crops across 6 images with at least 2 examples per class, the system automatically fine-tunes a **candidate copy** of the champion at a low learning rate. It mixes corrected and original training examples, giving reviewed examples 2.5× sampling weight, and stops early if the human-verified holdout loss stops improving. Promotion requires no accuracy regression, no more than a 0.05 recall drop per class or macro recall, and no more than a 0.01 validation-loss increase. Otherwise, the existing champion remains active. Versioned checkpoints and an atomic champion manifest support rollback. These are conservative prototype gates, not a claim of production validation.
+
 ### Experiment Tracking
 
 TensorBoard records training and validation loss, accuracy, and learning rate. Augmented training samples are logged at every epoch. The checkpoint and metrics file are written under `outputs/`.
@@ -42,7 +48,7 @@ TensorBoard records training and validation loss, accuracy, and learning rate. A
 
 ### Auditor Context & Ingestion
 
-`llm_auditor.py` reads the COCO annotations and, when present, `outputs/metrics.json`. Each image record (including empty detections), a category-distribution summary, and metric record becomes a retrieval document. A local TF-IDF sparse vector index is saved to `outputs/auditor_index.joblib` and reused when its documents match the current inputs; this is a lightweight lexical index rather than a dense semantic vector database. Query expansion and a relevance check keep box questions focused on annotated images and class questions grounded in the category summary.
+`llm_auditor.py` keeps the assignment’s COCO/metrics auditor. `rag_service.py` powers the browser assistant: it retrieves chunks from operator procedures, COCO provenance and boxes, training metrics, and recorded inspection runs. It returns source citations and can run deterministic Python tools for inspection lookup, inspection summaries, and COCO statistics. Optional Gemini synthesis is off by default; it receives the retrieved evidence and tool results and uses the `GEMINI_API_KEY` from `.env` when enabled.
 
 ### Complex RAG Query Interface
 
@@ -74,7 +80,57 @@ Launch the interactive menu from the repository root:
 python demo.py
 ```
 
-Options 1–3 show the local dataset, training results, and an offline retrieval/Python-tool walkthrough. Option 4 runs the two live Gemini function-calling scenarios and uses API quota. It reads `GEMINI_API_KEY` from the root `.env` file each time it starts. If a key runs out of quota, replace the value in `.env`, save the file, then choose option 4 again. `.env` is excluded from Git; never commit it or share its contents.
+Options 1–4 show the local dataset, training results, and auditor demos. Option 5 opens a human review queue and automatically attempts a guarded model update when its training and human-verified evaluation thresholds are met. Option 6 shows the champion and feedback status. For a browser interface, use the section below.
+
+## Browser Workcell Demo
+
+Start the FastAPI app from PowerShell:
+
+```powershell
+python start_demo.py
+```
+
+Open `http://127.0.0.1:8000`. If the ignored high-resolution images and checkpoint exist locally, the app uses them. In a fresh clone, it creates a small synthetic quickstart fixture and trains a small model so the interface can be explored without a data download or API key. That fixture is explicitly synthetic; it is not an industrial performance result. API documentation is at `http://127.0.0.1:8000/docs`.
+
+The browser flow lets an operator select a COCO object crop or upload an image and draw a crop, run the active CNN, review evidence and confidence, and submit a corrected category. Low-confidence predictions are marked `REVIEW`; confident predictions are `CLASSIFIED`. Feedback and status history are recorded in local SQLite. Corrected uploads are added to a supplemental COCO file after operator confirmation. No endpoint actuates a PLC or robot. The server binds to `127.0.0.1` by default and is intended for local demonstration, not shared deployment.
+
+The operations assistant retrieves procedures, provenance, inspection records, and metrics with citations. The Python statistics and inspection tools work without an LLM. The Gemini checkbox is optional and makes an API request only when selected.
+
+## Operator Feedback Model Update
+
+Run the interactive review flow directly from the terminal, or use browser option 5:
+
+```powershell
+python feedback_learning.py review
+```
+
+The crop opens in your image viewer. Inspect it, then enter its corrected category ID, `S` to skip, or `Q` to finish. Training corrections and validation-only labels are marked separately. Promotion waits for at least 12 new training corrections across 8 images and 12 human-verified validation crops across 6 images, with at least 2 validation examples per class. To check the active model and queued feedback:
+
+```powershell
+python feedback_learning.py status
+```
+
+To make a prediction with the currently promoted model, provide an image and an `[x, y, width, height]` crop box:
+
+```powershell
+python feedback_learning.py predict --image path\to\image.jpg --bbox 100 80 320 240
+```
+
+If a new version causes problems, point the champion back to the preceding version:
+
+```powershell
+python feedback_learning.py rollback
+```
+
+Feedback is cumulative and candidate training starts from the current champion, retaining prior operator corrections while replaying the original training examples. A fixed image-level holdout is saved in the model registry so later dataset additions cannot move evaluation images into training. Candidate promotion is deliberately conservative; a rejected update leaves the current model active. Keep the original `best_model.pt`, model registry, and SQLite feedback database together for reproducible local use. Generated model and feedback artifacts are ignored by Git and are not uploaded by default.
+
+## Tests
+
+Run the small unit suite with:
+
+```powershell
+python -m unittest discover -s tests -v
+```
 
 ## Run the Pipeline
 
@@ -84,19 +140,26 @@ Supply gallery pages whose terms allow reuse. This command collects from the fou
 python collect_and_annotate.py --url "https://commons.wikimedia.org/wiki/Category:Industrial_robots" "https://commons.wikimedia.org/wiki/Category:Robot_arms" "https://commons.wikimedia.org/wiki/Category:Robotic_arms" "https://commons.wikimedia.org/wiki/Category:Welding_robots" --limit 150 --min-dimension 640 --images outputs/highres_images --annotations outputs/highres_data --labels "industrial robotic arm" "robotic arm"
 ```
 
-The observed refresh downloaded 127 qualifying images and generated 190 annotations.
+To add the third class to an existing 127-image run, collect and annotate the gripper-focused extension, then merge its unique images and boxes into the existing COCO file:
+
+```powershell
+python collect_and_annotate.py --url "https://commons.wikimedia.org/wiki/Category:Grippers" "https://commons.wikimedia.org/wiki/Category:End_effector" "https://commons.wikimedia.org/wiki/Category:Vacuum_grippers" "https://commons.wikimedia.org/wiki/Category:Robot_arms" --limit 35 --min-dimension 640 --images outputs/extension_images --annotations outputs/extension_data --labels "industrial robotic arm" "robotic arm" "robot gripper"
+python merge_coco_datasets.py --extension-annotations outputs/extension_data/annotations.json --extension-images outputs/extension_images
+```
+
+The original 127-image high-resolution set was expanded with 33 unique images. The merged COCO file has 160 images and 226 pseudo-label boxes: `industrial robotic arm` 128, `robotic arm` 87, and `robot gripper` 11. The gripper boxes are model proposals and need operator review; they are not ground truth.
 
 Train the model on the high-resolution run and launch TensorBoard:
 
 ```powershell
-python train.py --annotations outputs/highres_data/annotations.json --images outputs/highres_images --epochs 3 --output outputs/highres_training
-tensorboard --logdir outputs/highres_training/tensorboard
+python train.py --annotations outputs/highres_data/annotations.json --images outputs/highres_images --epochs 3 --output outputs/highres_training_guarded
+tensorboard --logdir outputs/highres_training_guarded/tensorboard
 ```
 
 Run the two local auditor scenarios:
 
 ```powershell
-python llm_auditor.py --annotations outputs/highres_data/annotations.json --metrics outputs/highres_training/metrics.json --index outputs/highres_training/auditor_index.joblib --demo
+python llm_auditor.py --annotations outputs/highres_data/annotations.json --metrics outputs/highres_training_guarded/metrics.json --index outputs/highres_training_guarded/auditor_index.joblib --demo
 ```
 
 To run the Gemini model-backed tool-call demo, create a file named `.env` in the repository root and add your key on one line. The repository's `.gitignore` excludes `.env`; the script reads it automatically, and its value takes precedence over a terminal environment variable.
@@ -121,28 +184,24 @@ python llm_auditor.py --annotations data/annotations.json --metrics outputs/metr
 
 ## Sample Outputs
 
-The original 2026-12-03 run produced 150 low-resolution images. A high-resolution refresh on 2026-12-05 produced 127 images, all at least 640 pixels on the longest edge, with source pages and 11 license records. This is an improvement, but it does **not** meet the assignment's requirement for at least 150 high-resolution images. The training and auditor results below use this 127-image high-resolution subset.
+The original 2026-12-03 run produced 150 low-resolution images. The final high-resolution set has 160 images, all at least 640 pixels on the longest edge, with source pages and license records. It contains 226 model-proposed boxes across three classes. The training and auditor results below use this combined high-resolution set.
 
 ### Training Run
 
-Device: CPU. Seed: 42. Custom focal loss. Three epochs on 190 pseudo-labeled crops from the high-resolution subset. The best validation loss was **0.1744** at epoch 1; validation accuracy was **0.578**.
+Device: CPU. Seed: 42. Custom focal loss. Three epochs on 226 pseudo-labeled crops across three labels. The best validation loss was **0.4365** at epoch 3; its validation accuracy was **0.442**. The image-level split reserves two distinct gripper images for validation. This small automatically-labelled dataset is a prototype check, not evidence of production inspection accuracy.
 
 ```text
-epoch 1: train_loss=0.2620, val_loss=0.1744, val_accuracy=0.578
-epoch 2: train_loss=0.2025, val_loss=0.1854, val_accuracy=0.578
-epoch 3: train_loss=0.1980, val_loss=0.1998, val_accuracy=0.578
+epoch 1: train_loss=0.4634, val_loss=0.4390, val_accuracy=0.577
+epoch 2: train_loss=0.3284, val_loss=0.4509, val_accuracy=0.346
+epoch 3: train_loss=0.2950, val_loss=0.4365, val_accuracy=0.442
 ```
 
 ### Auditor Run
 
 ```text
-images: 127
-annotations: 190
-category counts: industrial robotic arm=114, robotic arm=76
-imbalance ratio: 1.50:1
-mean bounding-box area: 44.83% of image area
-suspicious small annotation entries (<0.1% of image area): 0
-annotation entries below 20% of image area: 48
+images: 160
+annotations: 226
+category counts: industrial robotic arm=128, robotic arm=87, robot gripper=11
 ```
 
 These are observed baseline results on pseudo-labels, not a claim of strong model performance. The offline auditor scenarios ran successfully. The live Gemini function-call results are documented below and should be described separately from the offline Python-only run.

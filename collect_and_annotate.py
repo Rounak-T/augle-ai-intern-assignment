@@ -17,6 +17,22 @@ from transformers import pipeline
 API_URL = "https://commons.wikimedia.org/w/api.php"
 USER_AGENT = "AugleAssessment/1.1 (https://github.com/Rounak-T/augle-ai-intern-assignment)"
 
+# Keep one canonical COCO category while letting OWL-ViT try common names for
+# the same physical end-effector. Multiple prompts can find the same object,
+# so overlapping boxes are deduplicated below.
+LABEL_PROMPTS = {
+    "robot gripper": ("robot gripper", "robotic gripper", "robot end effector", "gripper"),
+}
+
+
+def box_iou(left: dict, right: dict) -> float:
+    x0, y0 = max(left["xmin"], right["xmin"]), max(left["ymin"], right["ymin"])
+    x1, y1 = min(left["xmax"], right["xmax"]), min(left["ymax"], right["ymax"])
+    intersection = max(0, x1 - x0) * max(0, y1 - y0)
+    left_area = max(0, left["xmax"] - left["xmin"]) * max(0, left["ymax"] - left["ymin"])
+    right_area = max(0, right["xmax"] - right["xmin"]) * max(0, right["ymax"] - right["ymin"])
+    return intersection / max(left_area + right_area - intersection, 1e-8)
+
 
 def clean_metadata(value: str) -> str:
 
@@ -153,6 +169,12 @@ def annotate(image_paths: list[Path], output_dir: Path, labels: list[str], thres
     detector = pipeline("zero-shot-object-detection", model="google/owlvit-base-patch32")
     categories = [{"id": i + 1, "name": name, "supercategory": "object"} for i, name in enumerate(labels)]
     label_to_id = {c["name"]: c["id"] for c in categories}
+    prompt_to_label = {
+        prompt: label
+        for label in labels
+        for prompt in LABEL_PROMPTS.get(label, (label,))
+    }
+    prompts = list(prompt_to_label)
     provenance_path = (image_dir or output_dir) / ".." / "provenance.json"
     provenance_data = json.loads(provenance_path.read_text(encoding="utf-8")) if provenance_path.exists() else []
     provenance_by_file = {item["file_name"]: item for item in provenance_data if "file_name" in item}
@@ -171,7 +193,17 @@ def annotate(image_paths: list[Path], output_dir: Path, labels: list[str], thres
         with Image.open(path) as im:
             im = im.convert("RGB")
             width, height = im.size
-            predictions = detector(im, candidate_labels=labels, threshold=threshold)
+            predictions = detector(im, candidate_labels=prompts, threshold=threshold)
+        normalized_predictions = []
+        for prediction in sorted(predictions, key=lambda item: item["score"], reverse=True):
+            prediction["label"] = prompt_to_label[prediction["label"]]
+            if any(
+                previous["label"] == prediction["label"]
+                and box_iou(previous["box"], prediction["box"]) >= 0.5
+                for previous in normalized_predictions
+            ):
+                continue
+            normalized_predictions.append(prediction)
         image_record = {"id": image_id, "file_name": path.name, "width": width, "height": height}
         source = provenance_by_file.get(path.name, {})
         for source_key in ("source_page", "license_url", "author", "credit"):
@@ -181,7 +213,7 @@ def annotate(image_paths: list[Path], output_dir: Path, labels: list[str], thres
             image_record["license"] = license_ids[(source["license"], source.get("license_url", ""))]
             image_record["license_name"] = source["license"]
         images.append(image_record)
-        for pred in predictions:
+        for pred in normalized_predictions:
             box = pred["box"]
             x0, y0 = max(0, box["xmin"]), max(0, box["ymin"])
             x1, y1 = min(width, box["xmax"]), min(height, box["ymax"])
