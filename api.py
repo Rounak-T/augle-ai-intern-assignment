@@ -22,6 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, Field
 
+from collect_and_annotate import detect_image_objects
 from dataset import CocoObjectDataset
 from feedback_learning import (
     SmallResidualCNN,
@@ -51,6 +52,10 @@ WEB_DIR = ROOT / "web"
 MAX_UPLOAD_BYTES = 15 * 1024 * 1024
 REVIEW_THRESHOLD = float(os.environ.get("REVIEW_CONFIDENCE_THRESHOLD", "0.72"))
 TRAINING_LOCK = threading.Lock()
+DETECTOR_LOCK = threading.Lock()
+HISTORY_INIT_LOCK = threading.Lock()
+_INITIALIZED_HISTORY_DBS: set[Path] = set()
+DETECTOR_CACHE: dict[str, Any] = {"detector": None}
 MODEL_CACHE: dict[str, Any] = {"version": None, "model": None, "class_ids": None}
 TRAINING_STATE: dict[str, Any] = {"status": "idle", "message": "No candidate training is running."}
 
@@ -77,52 +82,58 @@ def history_connection() -> sqlite3.Connection:
     HISTORY_DB.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(HISTORY_DB, timeout=30)
     connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA journal_mode=WAL")
-    connection.executescript(
-        """CREATE TABLE IF NOT EXISTS inspections (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            image_id INTEGER,
-            annotation_id INTEGER,
-            dataset_image_id INTEGER,
-            dataset_annotation_id INTEGER,
-            file_name TEXT NOT NULL,
-            source TEXT NOT NULL,
-            source_page TEXT NOT NULL DEFAULT '',
-            license_name TEXT NOT NULL DEFAULT '',
-            bbox_json TEXT NOT NULL,
-            predicted_category_id INTEGER NOT NULL,
-            predicted_category TEXT NOT NULL,
-            confidence REAL NOT NULL,
-            status TEXT NOT NULL,
-            model_version INTEGER NOT NULL,
-            image_sha256 TEXT NOT NULL,
-            workcell TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            feedback_category_id INTEGER,
-            reviewer TEXT,
-            feedback_note TEXT
-        );
-        CREATE TABLE IF NOT EXISTS inspection_events (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            inspection_id INTEGER NOT NULL,
-            status TEXT NOT NULL,
-            actor TEXT NOT NULL,
-            details_json TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            FOREIGN KEY(inspection_id) REFERENCES inspections(id)
-        );
-        CREATE TABLE IF NOT EXISTS training_jobs (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            status TEXT NOT NULL,
-            message TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        );"""
-    )
-    inspection_columns = {row[1] for row in connection.execute("PRAGMA table_info(inspections)")}
-    for column in ("source_page", "license_name"):
-        if column not in inspection_columns:
-            connection.execute(f"ALTER TABLE inspections ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+    connection.execute("PRAGMA busy_timeout=30000")
+    db_key = HISTORY_DB.resolve()
+    if db_key not in _INITIALIZED_HISTORY_DBS:
+        with HISTORY_INIT_LOCK:
+            if db_key not in _INITIALIZED_HISTORY_DBS:
+                connection.execute("PRAGMA journal_mode=WAL")
+                connection.executescript(
+                    """CREATE TABLE IF NOT EXISTS inspections (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        image_id INTEGER,
+                        annotation_id INTEGER,
+                        dataset_image_id INTEGER,
+                        dataset_annotation_id INTEGER,
+                        file_name TEXT NOT NULL,
+                        source TEXT NOT NULL,
+                        source_page TEXT NOT NULL DEFAULT '',
+                        license_name TEXT NOT NULL DEFAULT '',
+                        bbox_json TEXT NOT NULL,
+                        predicted_category_id INTEGER NOT NULL,
+                        predicted_category TEXT NOT NULL,
+                        confidence REAL NOT NULL,
+                        status TEXT NOT NULL,
+                        model_version INTEGER NOT NULL,
+                        image_sha256 TEXT NOT NULL,
+                        workcell TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        feedback_category_id INTEGER,
+                        reviewer TEXT,
+                        feedback_note TEXT
+                    );
+                    CREATE TABLE IF NOT EXISTS inspection_events (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        inspection_id INTEGER NOT NULL,
+                        status TEXT NOT NULL,
+                        actor TEXT NOT NULL,
+                        details_json TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        FOREIGN KEY(inspection_id) REFERENCES inspections(id)
+                    );
+                    CREATE TABLE IF NOT EXISTS training_jobs (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        status TEXT NOT NULL,
+                        message TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );"""
+                )
+                inspection_columns = {row[1] for row in connection.execute("PRAGMA table_info(inspections)")}
+                for column in ("source_page", "license_name"):
+                    if column not in inspection_columns:
+                        connection.execute(f"ALTER TABLE inspections ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+                _INITIALIZED_HISTORY_DBS.add(db_key)
     return connection
 
 
@@ -193,7 +204,7 @@ def insert_event(connection: sqlite3.Connection, inspection_id: int, status: str
     )
 
 
-def encode_image(upload: UploadFile) -> tuple[Image.Image, str, str]:
+def decode_uploaded_image(upload: UploadFile) -> Image.Image:
     contents = upload.file.read(MAX_UPLOAD_BYTES + 1)
     if len(contents) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="Image exceeds the 15 MB upload limit")
@@ -203,15 +214,57 @@ def encode_image(upload: UploadFile) -> tuple[Image.Image, str, str]:
         with Image.open(BytesIO(contents)) as opened:
             if opened.width * opened.height > 30_000_000:
                 raise HTTPException(status_code=413, detail="Image dimensions exceed the 30-megapixel limit")
-            image = opened.convert("RGB")
+            return opened.convert("RGB")
     except (UnidentifiedImageError, OSError) as exc:
         raise HTTPException(status_code=415, detail="Upload must be a valid image file") from exc
+
+
+def encode_image(upload: UploadFile) -> tuple[Image.Image, str, str]:
+    image = decode_uploaded_image(upload)
     image_id = uuid.uuid4().hex
     relative = Path("operator_uploads") / f"{image_id}.jpg"
     absolute = IMAGE_DIR / relative
     absolute.parent.mkdir(parents=True, exist_ok=True)
     image.save(absolute, format="JPEG", quality=94, optimize=True)
     return image, relative.as_posix(), sha256_file(absolute)
+
+
+def get_owlvit_detector():
+    if os.environ.get("AUGLE_DISABLE_OWLVIT") == "1":
+        raise RuntimeError("OWL-ViT auto-detection is disabled by configuration")
+    with DETECTOR_LOCK:
+        if DETECTOR_CACHE["detector"] is None:
+            from transformers import pipeline
+            DETECTOR_CACHE["detector"] = pipeline(
+                "zero-shot-object-detection",
+                model="google/owlvit-base-patch32",
+            )
+        return DETECTOR_CACHE["detector"]
+
+
+def detect_uploaded_objects(
+    image: Image.Image,
+    categories: list[dict[str, Any]],
+    threshold: float = 0.10,
+) -> tuple[list[dict[str, Any]], str | None]:
+    labels = [str(item["name"]) for item in categories]
+    label_to_id = {str(item["name"]): int(item["id"]) for item in categories}
+    try:
+        detector = get_owlvit_detector()
+        raw = detect_image_objects(image, labels, threshold=threshold, detector=detector)
+    except Exception as exc:
+        return [], f"OWL-ViT detection unavailable ({type(exc).__name__}); draw a crop manually."
+    detections = [
+        {
+            "id": index,
+            "category_id": label_to_id.get(item["label"]),
+            "category": item["label"],
+            "bbox": [round(float(value), 2) for value in item["bbox"]],
+            "score": round(float(item["score"]), 4),
+        }
+        for index, item in enumerate(raw[:8], 1)
+    ]
+    return detections, None
 
 
 def append_supplemental_example(
@@ -412,6 +465,24 @@ def image_file(image_id: int) -> FileResponse:
     return FileResponse(path)
 
 
+@app.post("/api/detections")
+async def detect_upload(
+    file: UploadFile = File(...),
+    threshold: float = Form(default=0.10),
+) -> dict[str, Any]:
+    coco = get_coco()
+    image = decode_uploaded_image(file)
+    clamped_threshold = max(0.01, min(0.95, float(threshold)))
+    detections, warning = detect_uploaded_objects(image, coco["categories"], threshold=clamped_threshold)
+    return {
+        "width": image.width,
+        "height": image.height,
+        "detector": "google/owlvit-base-patch32",
+        "detections": detections,
+        "warning": warning,
+    }
+
+
 @app.post("/api/inspections")
 async def create_inspection(
     background_tasks: BackgroundTasks,
@@ -427,15 +498,23 @@ async def create_inspection(
     saved_path: Path | None = None
     if file is not None:
         if bbox is None:
-            raise HTTPException(status_code=422, detail="Draw or provide a bounding box before inspection")
-        try:
-            box = [float(value) for value in json.loads(bbox)]
-            if len(box) != 4:
-                raise ValueError("bbox must contain four numbers")
             image, file_name, image_hash = encode_image(file)
-        except (ValueError, json.JSONDecodeError) as exc:
-            raise HTTPException(status_code=422, detail=f"Invalid bounding box: {exc}") from exc
-        saved_path = IMAGE_DIR / file_name
+            saved_path = IMAGE_DIR / file_name
+            detections, warning = detect_uploaded_objects(image, coco["categories"])
+            if not detections:
+                saved_path.unlink(missing_ok=True)
+                detail = warning or "OWL-ViT did not detect a target object. Draw or provide a bounding box before inspection."
+                raise HTTPException(status_code=422, detail=detail)
+            box = [float(value) for value in detections[0]["bbox"]]
+        else:
+            try:
+                box = [float(value) for value in json.loads(bbox)]
+                if len(box) != 4:
+                    raise ValueError("bbox must contain four numbers")
+                image, file_name, image_hash = encode_image(file)
+            except (ValueError, json.JSONDecodeError) as exc:
+                raise HTTPException(status_code=422, detail=f"Invalid bounding box: {exc}") from exc
+            saved_path = IMAGE_DIR / file_name
         image_db_id = None
         annotation_db_id = None
         image_metadata = {"width": image.width, "height": image.height}

@@ -163,18 +163,60 @@ def collect_images(start_urls: list[str], output_dir: Path, limit: int,
     return saved
 
 
+def build_prompt_map(labels: list[str]) -> dict[str, str]:
+    return {
+        prompt: label
+        for label in labels
+        for prompt in LABEL_PROMPTS.get(label, (label,))
+    }
+
+
+def detect_image_objects(
+    image: Image.Image,
+    labels: list[str],
+    threshold: float = 0.12,
+    detector=None,
+) -> list[dict]:
+    """Run OWL-ViT zero-shot detection on an image and return deduplicated COCO boxes."""
+    if not labels:
+        return []
+    if detector is None:
+        detector = pipeline("zero-shot-object-detection", model="google/owlvit-base-patch32")
+    rgb = image.convert("RGB")
+    width, height = rgb.size
+    prompt_to_label = build_prompt_map(labels)
+    predictions = detector(rgb, candidate_labels=list(prompt_to_label), threshold=threshold)
+    normalized: list[dict] = []
+    for prediction in sorted(predictions, key=lambda item: item["score"], reverse=True):
+        label = prompt_to_label[prediction["label"]]
+        box = prediction["box"]
+        if any(
+            previous["label"] == label and box_iou(previous["_raw_box"], box) >= 0.5
+            for previous in normalized
+        ):
+            continue
+        x0, y0 = max(0.0, float(box["xmin"])), max(0.0, float(box["ymin"]))
+        x1, y1 = min(float(width), float(box["xmax"])), min(float(height), float(box["ymax"]))
+        bw, bh = x1 - x0, y1 - y0
+        if bw <= 0 or bh <= 0:
+            continue
+        normalized.append({
+            "label": label,
+            "score": float(prediction["score"]),
+            "bbox": [x0, y0, bw, bh],
+            "_raw_box": box,
+        })
+    for item in normalized:
+        item.pop("_raw_box", None)
+    return normalized
+
+
 def annotate(image_paths: list[Path], output_dir: Path, labels: list[str], threshold: float,
              image_dir: Path | None = None) -> Path:
 
     detector = pipeline("zero-shot-object-detection", model="google/owlvit-base-patch32")
     categories = [{"id": i + 1, "name": name, "supercategory": "object"} for i, name in enumerate(labels)]
     label_to_id = {c["name"]: c["id"] for c in categories}
-    prompt_to_label = {
-        prompt: label
-        for label in labels
-        for prompt in LABEL_PROMPTS.get(label, (label,))
-    }
-    prompts = list(prompt_to_label)
     provenance_path = (image_dir or output_dir) / ".." / "provenance.json"
     provenance_data = json.loads(provenance_path.read_text(encoding="utf-8")) if provenance_path.exists() else []
     provenance_by_file = {item["file_name"]: item for item in provenance_data if "file_name" in item}
@@ -193,17 +235,7 @@ def annotate(image_paths: list[Path], output_dir: Path, labels: list[str], thres
         with Image.open(path) as im:
             im = im.convert("RGB")
             width, height = im.size
-            predictions = detector(im, candidate_labels=prompts, threshold=threshold)
-        normalized_predictions = []
-        for prediction in sorted(predictions, key=lambda item: item["score"], reverse=True):
-            prediction["label"] = prompt_to_label[prediction["label"]]
-            if any(
-                previous["label"] == prediction["label"]
-                and box_iou(previous["box"], prediction["box"]) >= 0.5
-                for previous in normalized_predictions
-            ):
-                continue
-            normalized_predictions.append(prediction)
+            normalized_predictions = detect_image_objects(im, labels, threshold, detector=detector)
         image_record = {"id": image_id, "file_name": path.name, "width": width, "height": height}
         source = provenance_by_file.get(path.name, {})
         for source_key in ("source_page", "license_url", "author", "credit"):
@@ -214,15 +246,10 @@ def annotate(image_paths: list[Path], output_dir: Path, labels: list[str], thres
             image_record["license_name"] = source["license"]
         images.append(image_record)
         for pred in normalized_predictions:
-            box = pred["box"]
-            x0, y0 = max(0, box["xmin"]), max(0, box["ymin"])
-            x1, y1 = min(width, box["xmax"]), min(height, box["ymax"])
-            bw, bh = x1 - x0, y1 - y0
-            if bw <= 0 or bh <= 0:
-                continue
+            bw, bh = pred["bbox"][2], pred["bbox"][3]
             annotations.append({
                 "id": ann_id, "image_id": image_id, "category_id": label_to_id[pred["label"]],
-                "bbox": [float(x0), float(y0), float(bw), float(bh)],
+                "bbox": pred["bbox"],
                 "area": float(bw * bh), "iscrowd": 0, "score": float(pred["score"]),
                 "segmentation": [],
             })

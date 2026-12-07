@@ -24,6 +24,13 @@ class FrontendContractTests(unittest.TestCase):
         self.assertIn('/static/components.css', html)
         self.assertIn('/static/app.js', html)
 
+    def test_sidebar_toggle_and_auto_detection_hooks_exist(self):
+        html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+        script = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
+        self.assertIn('id="sidebar-toggle"', html)
+        self.assertIn('id="sidebar-restore"', html)
+        self.assertIn('/api/detections', script)
+
 
 if __name__ == "__main__":
     unittest.main()

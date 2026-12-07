@@ -6,7 +6,7 @@
   background: #f5f8f9;
   color: #35596b;
   cursor: pointer;
-  font: 8px var(--mono);
+  font: 10.5px var(--mono);
 }
 .inline-region:hover, .inline-region.active {
   border-color: #6f93a4;
@@ -22,7 +22,7 @@
 .tool-result code {
   max-width: 100%;
   color: #526873;
-  font: 8px var(--mono);
+  font: 10.5px var(--mono);
   white-space: normal;
   overflow-wrap: anywhere;
 }
@@ -37,7 +37,7 @@
   border-radius: 2px;
   background: #f1f5f6;
   color: #60727c;
-  font: 7px var(--mono);
+  font: 10px var(--mono);
 }
 .evidence-strip b { color: #344f5d; font-weight: 500; }
 .evidence-strip a { color: #285f7b; text-decoration: underline; text-underline-offset: 2px; }

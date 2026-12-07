@@ -125,6 +125,32 @@ class ApiWorkflowTests(unittest.TestCase):
                     self.assertEqual(model_status["reviewed_examples"], 2)
                     self.assertEqual(client.get("/api/inspections").json()["items"][0]["id"],
                                      uploaded_result["id"])
+
+                    fake_detector = lambda _im, candidate_labels=None, threshold=0.1: [
+                        {
+                            "label": candidate_labels[0],
+                            "score": 0.42,
+                            "box": {"xmin": 10.0, "ymin": 12.0, "xmax": 110.0, "ymax": 116.0},
+                        }
+                    ]
+                    with patch.object(api, "get_owlvit_detector", return_value=fake_detector):
+                        detected = client.post(
+                            "/api/detections",
+                            files={"file": ("operator.png", buffer.getvalue(), "image/png")},
+                        )
+                        self.assertEqual(detected.status_code, 200, detected.text)
+                        det_body = detected.json()
+                        self.assertEqual(len(det_body["detections"]), 1)
+                        self.assertEqual(det_body["detections"][0]["category"], "industrial robotic arm")
+                        self.assertEqual(det_body["detections"][0]["bbox"], [10.0, 12.0, 100.0, 104.0])
+
+                        auto_inspected = client.post(
+                            "/api/inspections",
+                            data={"workcell": "CELL-TEST"},
+                            files={"file": ("operator.png", buffer.getvalue(), "image/png")},
+                        )
+                        self.assertEqual(auto_inspected.status_code, 200, auto_inspected.text)
+                        self.assertEqual(auto_inspected.json()["bbox"], [10.0, 12.0, 100.0, 104.0])
             api.MODEL_CACHE.update(version=None, model=None, class_ids=None)
 
 

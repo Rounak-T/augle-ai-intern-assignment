@@ -9,12 +9,12 @@
   <link rel="stylesheet" href="/static/components.css">
 </head>
 <body>
-  <div class="app-shell">
+  <div id="app-shell" class="app-shell">
     <aside class="sidebar">
-      <a class="brand" href="/" aria-label="Augle workcell home">
+      <button type="button" id="sidebar-toggle" class="brand" aria-label="Hide left panel" aria-expanded="true" title="Hide left panel">
         <span class="brand-mark"><i></i><i></i><i></i></span>
         <span><b>augle</b><small>WORKCELL INTELLIGENCE</small></span>
-      </a>
+      </button>
       <div class="cell-card">
         <div class="cell-card-top"><span class="live-dot"></span><span>WORKCELL STATUS</span><span class="chip">DEMO</span></div>
         <strong>Vision station <span>01</span></strong>
@@ -32,7 +32,13 @@
 
     <main class="main-content">
       <header class="topbar">
-        <div class="crumb"><span>OPERATIONS</span><b>/</b><strong>Vision workspace</strong></div>
+        <div class="topbar-left">
+          <button type="button" id="sidebar-restore" class="brand-restore" aria-label="Show left panel" aria-expanded="false" title="Show left panel" hidden>
+            <span class="brand-mark"><i></i><i></i><i></i></span>
+            <span><b>augle</b></span>
+          </button>
+          <div class="crumb"><span>OPERATIONS</span><b>/</b><strong>Vision workspace</strong></div>
+        </div>
         <div class="top-actions"><span class="clock-label" id="clock">--:--:--</span><span class="secure-pill">LOCAL DEMO</span><button class="avatar" title="Local operator">RT</button></div>
       </header>
 
@@ -51,8 +57,8 @@
       <div class="workspace-grid">
         <section class="inspection-panel panel">
           <div class="panel-heading"><div><div class="eyebrow small-eyebrow">01 / IMAGE EVIDENCE</div><h2>Inspection canvas</h2></div><div class="panel-tools"><span class="source-tag" id="source-tag">CHOOSE A SAMPLE</span><label class="upload-button" for="file-input">＋ Upload image</label><input id="file-input" type="file" accept="image/*" hidden></div></div>
-          <div class="canvas-toolbar"><span id="canvas-instruction">Choose a dataset image or upload one, then mark the object crop.</span><button id="clear-box" class="micro-button" disabled>Clear box</button></div>
-          <div id="image-stage" class="image-stage"><div id="stage-empty" class="stage-empty"><div class="empty-aperture"><span></span><span></span><span></span></div><b>Choose an image to begin</b><small>Pick a sample on the left, or upload an image and draw around one object.</small></div><img id="inspect-image" alt="Selected inspection image" hidden draggable="false"><svg id="box-layer" aria-label="Inspection bounding box" hidden></svg><div id="stage-coordinates" class="coordinates">NO REGION SELECTED</div></div>
+          <div class="canvas-toolbar"><span id="canvas-instruction">Choose a dataset image or upload one for automatic OWL-ViT detection.</span><button id="clear-box" class="micro-button" disabled>Clear box</button></div>
+          <div id="image-stage" class="image-stage"><div id="stage-empty" class="stage-empty"><div class="empty-aperture"><span></span><span></span><span></span></div><b>Choose an image to begin</b><small>Pick a sample on the left, or upload an image for automatic OWL-ViT object detection.</small></div><img id="inspect-image" alt="Selected inspection image" hidden draggable="false"><svg id="box-layer" aria-label="Inspection bounding box" hidden></svg><div id="stage-coordinates" class="coordinates">NO REGION SELECTED</div></div>
           <div class="inspection-actions"><div class="selection-meta"><span class="selection-mark"></span><span id="selection-label">No crop selected</span></div><button id="run-inspection" class="primary-button" disabled><span class="button-sweep"></span><span>Run inspection</span><b>↗</b></button></div>
           <div id="result-panel" class="result-panel" hidden>
             <div class="result-summary"><div class="result-symbol" id="result-symbol">◎</div><div class="result-copy"><div class="result-kicker" id="result-kicker">MODEL OUTPUT</div><h3 id="result-label">—</h3><div id="result-confidence" class="confidence-line">Confidence —</div></div><div id="result-status" class="result-status">—</div></div>

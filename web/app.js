@@ -1,7 +1,8 @@
 const state = {
   images: [], categories: [], selected: null, file: null, objectUrl: null,
   bbox: null, drawing: false, start: null, inspection: null, offset: 0,
-  latestBoxes: [], pollTimer: null, totalImages: 0,
+  latestBoxes: [], detectedBoxes: [], uploadToken: 0, pollTimer: null, totalImages: 0,
+  sidebarHidden: false,
 };
 const $ = (id) => document.getElementById(id);
 const api = async (url, options = {}) => {
@@ -32,18 +33,18 @@ function showBox(box, saved = false) {
   svg.style.width = `${rect.width}px`; svg.style.height = `${rect.height}px`;
   svg.setAttribute('viewBox', `0 0 ${image.naturalWidth} ${image.naturalHeight}`);
   svg.innerHTML = `<rect class="${saved?'saved-shape':'box-shape'}" x="${box[0]}" y="${box[1]}" width="${box[2]}" height="${box[3]}" rx="4"></rect>`;
-  svg.hidden = false;
+  svg.removeAttribute('hidden');
   $('stage-coordinates').textContent = `X ${Math.round(box[0])} · Y ${Math.round(box[1])} · W ${Math.round(box[2])} · H ${Math.round(box[3])}`;
   $('selection-label').textContent = `${Math.round(box[2])} × ${Math.round(box[3])} px crop selected`;
   $('run-inspection').disabled = false; $('clear-box').disabled = false;
 }
 function clearBox() {
-  state.bbox = null; state.annotation = null; $('box-layer').hidden = true; $('box-layer').innerHTML = '';
+  state.bbox = null; state.annotation = null; $('box-layer').setAttribute('hidden', ''); $('box-layer').innerHTML = '';
   $('stage-coordinates').textContent = 'NO REGION SELECTED'; $('selection-label').textContent = 'No crop selected';
   $('run-inspection').disabled = true; $('clear-box').disabled = true;
 }
 function setImage(url, alt = 'Selected industrial image') {
-  const img = $('inspect-image'); img.hidden = true; $('box-layer').hidden = true;
+  const img = $('inspect-image'); img.hidden = true; $('box-layer').setAttribute('hidden', '');
   img.onload = () => {
     img.hidden = false; $('stage-empty').hidden = true;
     if (state.bbox) showBox(state.bbox, Boolean(state.selected));
@@ -77,8 +78,9 @@ function populateCategories() {
   if (current) select.value = current;
 }
 function selectSample(item) {
+  state.uploadToken += 1;
   state.selected = item; state.file = null;
-  state.annotation = null;
+  state.annotation = null; state.detectedBoxes = [];
   if (state.objectUrl) URL.revokeObjectURL(state.objectUrl); state.objectUrl = null;
   state.inspection = null; $('result-panel').hidden = true; $('source-tag').textContent = 'COCO DATASET SAMPLE';
   $('canvas-instruction').textContent = 'Showing annotated regions. Select a crop below to run the classifier.';
@@ -107,14 +109,73 @@ function chooseAnnotation(ann, preserveInstruction = false) {
   if(!preserveInstruction)$('canvas-instruction').textContent = 'Selected COCO crop. Run inspection to compare it with the active classifier.';
   $('source-tag').textContent = `COCO REGION #${ann.id}`;
 }
-function uploadFile(file) {
+function chooseDetection(det, preserveInstruction = false) {
+  state.annotation = null;
+  state.bbox = det.bbox.map(Number);
+  showBox(state.bbox, false);
+  const pct = Math.round(Number(det.score || 0) * 100);
+  $('selection-label').textContent = `OWL-ViT #${det.id} · ${det.category} (${pct}%)`;
+  if (!preserveInstruction) {
+    $('canvas-instruction').textContent = 'OWL-ViT auto-detected this crop. Run inspection or drag on the image to adjust.';
+  }
+  $('source-tag').textContent = `OWL-VIT REGION #${det.id}`;
+}
+function renderDetectionChoices(detections) {
+  const host = $('canvas-instruction');
+  let activeId = detections[0].id;
+  const renderButtons = () => {
+    host.innerHTML = 'OWL-ViT detected regions (drag to redraw): ' + detections.map((det, index) => {
+      const pct = Math.round(Number(det.score || 0) * 100);
+      return `<button type="button" class="inline-region${activeId === det.id ? ' active' : ''}" data-index="${index}">${escapeHtml(det.category)} · ${pct}%</button>`;
+    }).join(' ');
+    host.querySelectorAll('.inline-region').forEach((button) => button.addEventListener('click', () => {
+      const chosen = detections[Number(button.dataset.index)];
+      activeId = chosen.id;
+      chooseDetection(chosen, true);
+      renderButtons();
+    }));
+  };
+  chooseDetection(detections[0], true);
+  renderButtons();
+}
+async function uploadFile(file) {
   if (!file) return;
+  const token = ++state.uploadToken;
   if (state.objectUrl) URL.revokeObjectURL(state.objectUrl);
   state.objectUrl = URL.createObjectURL(file); state.file = file; state.selected = null; state.annotation = null;
-  state.inspection = null; state.bbox = null; $('result-panel').hidden = true;
-  $('source-tag').textContent = 'OPERATOR UPLOAD'; $('stage-empty').hidden = true;
-  $('canvas-instruction').textContent = 'Drag over the object to define the crop used by the classifier.';
-  $('inspect-image').hidden = false; setImage(state.objectUrl, file.name); clearBox(); updateFlow(0);
+  state.inspection = null; state.bbox = null; state.detectedBoxes = []; $('result-panel').hidden = true;
+  $('source-tag').textContent = 'OWL-VIT AUTO-DETECT'; $('stage-empty').hidden = true;
+  $('inspect-image').hidden = false;
+  clearBox();
+  $('canvas-instruction').textContent = 'Running OWL-ViT object detection on uploaded image…';
+  $('selection-label').textContent = 'Detecting object regions…';
+  setImage(state.objectUrl, file.name); updateFlow(0);
+  try {
+    const form = new FormData();
+    form.append('file', file);
+    const data = await api('/api/detections', { method: 'POST', body: form });
+    if (token !== state.uploadToken || state.file !== file) return;
+    const detections = data.detections || [];
+    state.detectedBoxes = detections;
+    if (detections.length === 1) {
+      chooseDetection(detections[0]);
+      toast(`OWL-ViT detected ${detections[0].category}.`);
+    } else if (detections.length > 1) {
+      renderDetectionChoices(detections);
+      toast(`OWL-ViT detected ${detections.length} candidate regions.`);
+    } else {
+      $('source-tag').textContent = 'OPERATOR UPLOAD';
+      $('canvas-instruction').textContent = data.warning || 'No object auto-detected by OWL-ViT. Drag over the object to draw a crop manually.';
+      $('selection-label').textContent = 'No crop selected · drag to draw manually';
+      if (data.warning) toast(data.warning, true);
+    }
+  } catch (error) {
+    if (token !== state.uploadToken || state.file !== file) return;
+    $('source-tag').textContent = 'OPERATOR UPLOAD';
+    $('canvas-instruction').textContent = 'Auto-detection failed. Drag over the object to draw a crop manually.';
+    $('selection-label').textContent = 'No crop selected';
+    toast(error.message, true);
+  }
 }
 function svgPointer(event) {
   const img = $('inspect-image'), rect = img.getBoundingClientRect();
@@ -139,7 +200,9 @@ function setupDrawing() {
   });
   const finish = () => {
     if (!state.drawing) return; state.drawing=false; state.start=null; stage.classList.remove('drawing');
-    if (!state.bbox || state.bbox[2]<8 || state.bbox[3]<8) { clearBox(); toast('Draw a larger crop around the object.',true); }
+    if (!state.bbox || state.bbox[2]<8 || state.bbox[3]<8) { clearBox(); toast('Draw a larger crop around the object.',true); return; }
+    $('source-tag').textContent = 'MANUAL CROP';
+    $('canvas-instruction').querySelectorAll('.inline-region').forEach((el) => el.classList.remove('active'));
   };
   stage.addEventListener('pointerup',finish); stage.addEventListener('pointercancel',finish);
 }
@@ -224,8 +287,20 @@ async function askAssistant(question) {
     $('citations').innerHTML=answer.evidence.map((item,index)=>`<div class="citation"><b>[${index+1}] ${escapeHtml(item.source)}</b><small>${escapeHtml(item.excerpt)}</small></div>`).join('')||'<small>No evidence sources matched.</small>';
   }catch(error){toast(error.message,true)}finally{button.disabled=false;button.innerHTML='Ask <span>↗</span>'}
 }
+function toggleSidebar(forceHidden = null) {
+  state.sidebarHidden = forceHidden === null ? !state.sidebarHidden : Boolean(forceHidden);
+  $('app-shell').classList.toggle('sidebar-hidden', state.sidebarHidden);
+  $('sidebar-toggle').setAttribute('aria-expanded', String(!state.sidebarHidden));
+  $('sidebar-restore').hidden = !state.sidebarHidden;
+  $('sidebar-restore').setAttribute('aria-expanded', String(!state.sidebarHidden));
+  requestAnimationFrame(() => {
+    if (state.bbox && !$('inspect-image').hidden) showBox(state.bbox, Boolean(state.selected));
+  });
+}
 function setupEvents(){
-  $('file-input').addEventListener('change',e=>uploadFile(e.target.files[0]));
+  $('sidebar-toggle').addEventListener('click', () => toggleSidebar(true));
+  $('sidebar-restore').addEventListener('click', () => toggleSidebar(false));
+  $('file-input').addEventListener('change',e=>{const file=e.target.files[0];e.target.value='';uploadFile(file);});
   $('run-inspection').addEventListener('click',runInspection);$('save-feedback').addEventListener('click',saveFeedback);
   $('clear-box').addEventListener('click',clearBox);$('load-more').addEventListener('click',()=>loadImages(false).catch(e=>toast(e.message,true)));
   $('refresh-history').addEventListener('click',refreshHistory);$('ask-assistant').addEventListener('click',()=>askAssistant($('assistant-question').value));
